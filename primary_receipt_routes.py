@@ -48,4 +48,6 @@ async def prepare_primary_receipt(organization_id: int, source_receipt_id: int, 
     binding = await create_from_primary(session, core, user, organization_id, source_receipt_id, command)
     return {"organization_id": binding.organization_id, "receipt_id": binding.receipt_id,
             "source_receipt_id": binding.source_receipt_id, "source_version": binding.source_version,
-            "request_key": binding.request_key, "lines": binding.line_bindings}
+            "request_key": binding.request_key, "lines": binding.line_bindings,
+            "arrival_date": binding.command.get("arrival_date"),
+            "warehouse_change_reason": binding.command.get("warehouse_change_reason")}

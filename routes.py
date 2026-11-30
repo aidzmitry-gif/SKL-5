@@ -87,6 +87,53 @@ from modules.wms.stages import STAGES
 from modules.wms.warehouse_modes import current_modes, frozen_modes
 
 router = APIRouter(tags=["wms"])
+
+
+async def _lock_physical_shipment_access(session, core, user, organization_id: int, warehouse: str) -> None:
+    """Check the current WMS role and exact per-warehouse shipment grant."""
+    from modules.wms.origin_tracking import lock_warehouse_names
+    from modules.wms.warehouse_access import (
+        lock_warehouse_access_scope_for_names,
+        resolve_warehouse_access_scope,
+    )
+
+    scope = await resolve_warehouse_access_scope(
+        session, user, organization_id, core=core, required_permission="wms.count",
+    )
+    if scope is None:
+        raise HTTPException(403, "Нет действующего права отгрузки на выбранном складе")
+    await lock_warehouse_names(session, [warehouse])
+    await lock_warehouse_access_scope_for_names(session, scope, [warehouse], "ship", require_all=True)
+
+
+async def _lock_receipt_access(session, core, user, receipt_id: int) -> Receipt:
+    """Lock the current identity and warehouse grant before locking the receipt."""
+    from modules.wms.origin_tracking import lock_warehouse_names
+    from modules.wms.warehouse_access import lock_warehouse_access_scope_for_names, resolve_warehouse_access_scope
+
+    with session.no_autoflush:
+        facts = (await session.execute(
+            select(Receipt.organization_id, Receipt.warehouse).where(Receipt.id == receipt_id)
+        )).one_or_none()
+    if facts is None:
+        raise HTTPException(404, "Приёмка не найдена")
+    organization_id, warehouse = facts
+    if type(organization_id) is not int or not isinstance(warehouse, str) or not warehouse.strip():
+        raise HTTPException(403, "Для приёмки нужен выбранный склад организации")
+    scope = await resolve_warehouse_access_scope(session, user, organization_id, core=core,
+                                                  required_permission="wms.count")
+    if scope is None:
+        raise HTTPException(403, "Нет действующего права приёмки на выбранном складе")
+    await lock_warehouse_names(session, [warehouse])
+    await lock_warehouse_access_scope_for_names(session, scope, [warehouse], "receive")
+    receipt = await session.get(Receipt, receipt_id)
+    if receipt is None:
+        raise HTTPException(404, "Приёмка не найдена")
+    receipt = await authorize_row(session, core, user, receipt)
+    if receipt.organization_id != organization_id or receipt.warehouse != warehouse:
+        raise HTTPException(409, "Склад приёмки изменился; повторите операцию")
+    return receipt
+
 router.include_router(reservations_router)
 
 
@@ -130,6 +177,15 @@ async def create_movement(
 ):
     """Зафиксировать движение по складу (низкоуровневое; обычно — операции ниже)."""
     await visible_organization_ids(session, core, _, payload.organization_id)
+    normalized_reason = payload.reason.strip().casefold()
+    if normalized_reason == "shipment":
+        if payload.kind != "out":
+            raise HTTPException(422, "Отгрузка должна быть расходным движением")
+        if "warehouse" not in payload.model_fields_set:
+            raise HTTPException(422, "Укажите склад отгрузки явно")
+        await _lock_physical_shipment_access(
+            session, core, _, payload.organization_id, payload.warehouse,
+        )
     if payload.reason.strip().casefold() in {"pick", "putaway", "pack", "production_issue"}:
         raise HTTPException(409, "Движения WMS создаются штатными задачами склада, не через прямой ввод")
     # A supplier receipt must have the procurement-owned primary document and
@@ -137,6 +193,8 @@ async def create_movement(
     # never be presented as a substitute for an incoming invoice.
     if payload.kind == "in" and payload.reason == "receipt":
         raise HTTPException(409, "Supplier receipts are created in Procurement; prepare warehouse QC from the primary receipt")
+    from modules.wms.origin_tracking import require_legacy_origin_mode
+    await require_legacy_origin_mode(session, payload.organization_id, {payload.warehouse})
     await _validate_movement_locations(session, payload.organization_id, payload.warehouse, payload.location_id)
     from modules.wms.invoice_shipments import guard_free
     await guard_free(session, payload.organization_id, {(payload.sku_code, payload.warehouse): Decimal(str(payload.qty)) if payload.kind == "out" else Decimal("0")}, [payload.doc_ref])
@@ -146,7 +204,7 @@ async def create_movement(
         warehouse=payload.warehouse,
         kind=payload.kind,
         qty=Decimal(str(payload.qty)),
-        reason=payload.reason,
+        reason="shipment" if normalized_reason == "shipment" else payload.reason,
         location_id=payload.location_id,
         batch_ref=payload.batch_ref,
         doc_ref=payload.doc_ref,
@@ -186,7 +244,12 @@ async def shipment(
     «Отгружено». Офис матчит документ по shipment_ref/sales_ref/doc_number — кладём ``doc_ref``
     во все три ключа. Без ``doc_ref`` событие НЕ эмитим: офис не сможет сопоставить документ.
     """
+    if "warehouse" not in payload.model_fields_set:
+        raise HTTPException(422, "Укажите склад отгрузки явно")
     await visible_organization_ids(session, core, _, payload.organization_id)
+    await _lock_physical_shipment_access(session, core, _, payload.organization_id, payload.warehouse)
+    from modules.wms.origin_tracking import require_legacy_origin_mode
+    await require_legacy_origin_mode(session, payload.organization_id, {payload.warehouse})
     await _validate_movement_locations(session, payload.organization_id, payload.warehouse, payload.location_id)
     from modules.wms.invoice_shipments import guard_free
     await guard_free(session, payload.organization_id, {(payload.sku_code, payload.warehouse): Decimal(str(payload.qty))}, [payload.doc_ref])
@@ -230,6 +293,8 @@ async def transfer(
 ) -> list[StockMovement]:
     """Перемещение: пара движений out@from + in@to, связанных одним doc_ref (TRF-…)."""
     await visible_organization_ids(session, core, _, payload.organization_id)
+    from modules.wms.origin_tracking import require_legacy_origin_mode
+    await require_legacy_origin_mode(session, payload.organization_id, {payload.warehouse})
     await _validate_movement_locations(session, payload.organization_id, payload.warehouse, payload.from_location_id, payload.to_location_id)
     qty = Decimal(str(payload.qty))
     if qty <= 0:
@@ -271,6 +336,8 @@ async def adjustment(
     Правит только теневой журнал WMS — остатки 1С не меняются (1С = истина, фаза 1).
     """
     await visible_organization_ids(session, core, _, payload.organization_id)
+    from modules.wms.origin_tracking import require_legacy_origin_mode
+    await require_legacy_origin_mode(session, payload.organization_id, {payload.warehouse})
     await _validate_movement_locations(session, payload.organization_id, payload.warehouse, payload.location_id)
     qty = Decimal(str(payload.qty))
     if qty == 0:
@@ -1053,6 +1120,9 @@ async def complete_inventory(
             line.sku_code not in quantities or line.expected_qty != quantities[line.sku_code]
             for line in lines):
         raise HTTPException(409, "Строки не соответствуют снимку журнала. Создайте новый пересчёт")
+    if any(line.counted_qty != line.expected_qty for line in lines):
+        from modules.wms.origin_tracking import require_legacy_origin_mode
+        await require_legacy_origin_mode(session, doc.organization_id, {doc.warehouse})
     # Confirmed counts record physical fact even when existing reservations exceed it.
     # Fulfillment and discretionary stock issues still enforce available stock.
     # Conditional claim protects repeated deliveries, including SQLite where FOR UPDATE is ignored.
@@ -1256,10 +1326,7 @@ async def qc_receipt(
 ) -> ReceiptDetailOut:
     """Зафиксировать решение QC по строкам (принято/брак/причина/ячейка). Без движений —
     приход пишет accept (D2). Документ остаётся pending_qc до проведения."""
-    r = await session.get(Receipt, receipt_id)
-    if r is None:
-        raise HTTPException(status_code=404, detail="Приёмка не найдена")
-    r = await authorize_row(session, core, _, r)
+    r = await _lock_receipt_access(session, core, _, receipt_id)
     if r.status != "pending_qc":
         raise HTTPException(status_code=409, detail="Приёмка уже обработана")
     lines = {
@@ -1304,15 +1371,14 @@ async def accept_receipt(
     # ponytail: карантинную ячейку/движение reason=quarantine завести, когда появится
     # физическая зона карантина; пока брак только фиксируется на строке (не в балансе).
     """
-    r = await session.get(Receipt, receipt_id)
-    if r is None:
-        raise HTTPException(status_code=404, detail="Приёмка не найдена")
-    r = await authorize_row(session, core, _, r)
+    r = await _lock_receipt_access(session, core, _, receipt_id)
     if r.status != "pending_qc":
         if r.status == "accepted":
             return await _receipt_detail(session, r)  # идемпотентно
         raise HTTPException(status_code=409, detail=f"Нельзя провести приёмку в статусе {r.status}")
     try:
+        from modules.wms.origin_tracking import lock_warehouse_names
+        await lock_warehouse_names(session, {r.warehouse})
         modes = await current_modes(session, r.organization_id, {r.warehouse}, lock=True)
     except ValueError as exc:
         raise HTTPException(409, "Приёмка с неизвестным режимом склада требует сверки") from exc
@@ -1327,11 +1393,14 @@ async def accept_receipt(
         line.location_id for line in lines
         if (line.accepted_qty if line.accepted_qty is not None else line.expected_qty) > 0
     ))
+    binding = await session.get(PrimaryReceiptBinding, r.id)
     for line in lines:
         accepted = line.accepted_qty if line.accepted_qty is not None else line.expected_qty
         if accepted and accepted > 0:
             session.add(
                 StockMovement(
+                    receipt_line_id=(line.id if binding is not None and line.accepted_qty is not None
+                                     and line.accepted_qty > 0 else None),
                     organization_id=r.organization_id,
                     sku_code=line.sku_code,
                     warehouse=r.warehouse,
@@ -1360,7 +1429,6 @@ async def accept_receipt(
     r.status = "accepted"
     r.decided_at = datetime.utcnow()
     await record_arrival(session, r, lines)
-    binding = await session.get(PrimaryReceiptBinding, r.id)
     if binding is not None and getattr(core, "event_bus", None) is not None:
         binding_lines = {item["receipt_line_id"]: item for item in binding.line_bindings}
         accepted_lines = []
@@ -1414,7 +1482,21 @@ async def list_tasks(
         stmt = stmt.where(Task.status == status)
     if assignee:
         stmt = stmt.where(Task.assignee == assignee)
-    return (await session.execute(stmt)).scalars().all()
+    from modules.wms.return_tasks import RETURN_TASK, return_task_warehouses
+
+    tasks = (await session.execute(stmt)).scalars().all()
+    return_names: dict[int, set[str]] = {}
+    for task in tasks:
+        if task.kind == RETURN_TASK and task.organization_id is not None:
+            return_names.setdefault(task.organization_id, set()).add(task.warehouse)
+    readable = {
+        org: await return_task_warehouses(session, core, _, org, names)
+        for org, names in sorted(return_names.items())
+    }
+    return [
+        task for task in tasks
+        if task.kind != RETURN_TASK or task.warehouse in readable.get(task.organization_id, ())
+    ]
 
 
 @router.post("/tasks", response_model=TaskOut, status_code=201)
@@ -1428,6 +1510,8 @@ async def create_task(
     await visible_organization_ids(session, core, _, payload.organization_id)
     if "warehouse" not in payload.model_fields_set:
         raise HTTPException(422, "Укажите склад для задачи явно")
+    from modules.wms.origin_tracking import require_legacy_origin_mode
+    await require_legacy_origin_mode(session, payload.organization_id, {payload.warehouse})
     try:
         modes = await current_modes(session, payload.organization_id, {payload.warehouse}, lock=True)
     except ValueError as exc:
@@ -1456,6 +1540,12 @@ async def update_task(
     if t is None:
         raise HTTPException(status_code=404, detail="Задача не найдена")
     t = await authorize_row(session, core, _, t)
+    from modules.wms.return_tasks import RETURN_TASK, return_task_warehouses
+
+    if t.kind == RETURN_TASK:
+        if t.warehouse not in await return_task_warehouses(session, core, _, t.organization_id, {t.warehouse}):
+            raise HTTPException(404, "Задача не найдена")
+        raise HTTPException(409, "Оформите приёмку из задачи по исходному акту")
     from modules.wms.invoice_shipments import guard_free
     from modules.wms.reservation_events import ReservationPick, validate_legacy_pick_binding
     invoice_pick = await session.get(ReservationPick, t.id)
@@ -1493,6 +1583,9 @@ async def update_task(
     else:
         if t.organization_id is None:
             raise HTTPException(409, "Task organization is unknown; reconcile its warehouse before editing")
+        if payload.status == "done":
+            from modules.wms.origin_tracking import require_legacy_origin_mode
+            await require_legacy_origin_mode(session, t.organization_id, {t.warehouse})
         try:
             modes = await current_modes(session, t.organization_id, {t.warehouse}, lock=True)
         except ValueError as exc:
@@ -1556,6 +1649,8 @@ async def pack(
     await visible_organization_ids(session, core, _, payload.organization_id)
     if "warehouse" not in payload.model_fields_set:
         raise HTTPException(422, "Укажите склад для упаковки явно")
+    from modules.wms.origin_tracking import require_legacy_origin_mode
+    await require_legacy_origin_mode(session, payload.organization_id, {payload.warehouse})
     try:
         modes = await current_modes(session, payload.organization_id, {payload.warehouse}, lock=True)
     except ValueError as exc:

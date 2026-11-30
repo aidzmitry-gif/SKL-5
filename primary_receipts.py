@@ -1,5 +1,5 @@
 """Primary-to-physical receipt command; caller owns commit/rollback."""
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -45,8 +45,26 @@ class PrimaryReceiptCommand(BaseModel):
     warehouse_id: int | None = Field(default=None, gt=0, strict=True,
                                      exclude_if=lambda value: value is None)
     warehouse: str = Field(min_length=1, max_length=128)
+    arrival_date: date | None = Field(default=None, exclude_if=lambda value: value is None)
+    warehouse_change_reason: str | None = Field(default=None, min_length=1, max_length=1000,
+                                                exclude_if=lambda value: value is None)
     evidence: str = Field(min_length=1, max_length=1000)
     lines: list[PhysicalLine] = Field(min_length=1, max_length=300)
+
+    @field_validator("arrival_date", mode="before")
+    @classmethod
+    def exact_arrival_date(cls, value):
+        if value is None:
+            return None
+        if not isinstance(value, str) or len(value) != 10:
+            raise ValueError("Arrival date must be an ISO calendar date")
+        try:
+            parsed = date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("Arrival date must be an ISO calendar date") from exc
+        if parsed.isoformat() != value:
+            raise ValueError("Arrival date must be an ISO calendar date")
+        return parsed
 
     @model_validator(mode="after")
     def unique_positions(self):
@@ -157,6 +175,17 @@ async def create_from_primary(session, core, user, organization_id, source_recei
         raise HTTPException(503, "Primary receipt services unavailable")
     # The shared organization lock serializes commands with primary edits and peers.
     actor = await accounting.source_member(session, organization_id, user)
+    from modules.wms.origin_tracking import lock_warehouse_names
+    from modules.wms.warehouse_access import lock_warehouse_access_scope_for_names, resolve_warehouse_access_scope
+
+    scope = await resolve_warehouse_access_scope(session, user, organization_id, core=core,
+                                                  required_permission="wms.count")
+    if scope is None:
+        raise HTTPException(403, "Нет действующего права приёмки на выбранном складе")
+    await lock_warehouse_names(session, [command.warehouse])
+    scoped = await lock_warehouse_access_scope_for_names(session, scope, [command.warehouse], "receive")
+    if command.warehouse_id is not None and scoped.warehouse_ids != (command.warehouse_id,):
+        raise HTTPException(403, "Нет права приёмки на выбранном складе")
     payload = command.model_dump(mode="json")
     previous = await session.scalar(select(PrimaryReceiptBinding).where(
         PrimaryReceiptBinding.organization_id == organization_id,
@@ -169,6 +198,8 @@ async def create_from_primary(session, core, user, organization_id, source_recei
         if receipt is None or receipt.organization_id != organization_id:
             raise ValueError("Stored physical receipt ownership is inconsistent")
         return previous
+    if command.arrival_date is None:
+        raise ValueError("Actual arrival date is required for a new physical receipt")
     if command.warehouse_id is None:
         raise ValueError("Select the physical warehouse from the organization catalogue")
     warehouse = await session.scalar(select(WarehouseDirectory).where(
@@ -180,6 +211,8 @@ async def create_from_primary(session, core, user, organization_id, source_recei
     if warehouse is None:
         raise ValueError("Physical warehouse catalogue selection changed; select it again")
     source = await procurement.warehouse_receipt_source(session, organization_id, source_receipt_id, command.expected_version)
+    if source["document"]["warehouse"] != command.warehouse and not command.warehouse_change_reason:
+        raise ValueError("Explain the change of physical receipt warehouse")
     existing = (await session.scalars(select(PrimaryReceiptBinding).where(
         PrimaryReceiptBinding.organization_id == organization_id,
         PrimaryReceiptBinding.source_receipt_id == source_receipt_id,

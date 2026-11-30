@@ -60,6 +60,7 @@ async def on_stock_released(payload: dict, ctx) -> None:
 async def _erp_reservation_items(session, payload, source):
     """Validate delivery against Sales-qualified identity and WMS-owned lines."""
     from modules.wms.invoice_reservations import _locked_reservation
+    from modules.wms.origin_tracking import canonical_slices
 
     anchor = source.get("issuance_receipt")
     delivered_anchor = payload.get("issuance_receipt")
@@ -91,9 +92,14 @@ async def _erp_reservation_items(session, payload, source):
                 or not isinstance(row.get("qty"), str) or "warehouse" not in row):
             raise ValueError("ERP reservation requires exact line, warehouse and decimal quantity")
         sku, warehouse, qty = _reservation_items({"items": [row]})[0]
-        normalized.append({"line_no": row["line_no"], "sku_code": sku,
-                           "warehouse": warehouse, "qty": format(qty, ".2f"),
-                           "source": row["source"]})
+        item = {"line_no": row["line_no"], "sku_code": sku, "warehouse": warehouse,
+                "qty": format(qty, ".2f"), "source": row["source"]}
+        if "warehouse_id" in row or "origin_slices" in row:
+            if type(row.get("warehouse_id")) is not int:
+                raise ValueError("ERP reservation requires the exact origin warehouse")
+            item["warehouse_id"] = row["warehouse_id"]
+            item["origin_slices"] = canonical_slices(row.get("origin_slices"), qty)
+        normalized.append(item)
     if sorted(normalized, key=lambda row: row["source"]) != allocations:
         raise ValueError("ERP reservation allocation differs from the stored original")
     return [(row["sku_code"], row["warehouse"], Decimal(row["qty"])) for row in allocations]

@@ -1,0 +1,64 @@
+.print-tools { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 18px 0; }
+.print-tools select { font: inherit; padding: 6px; margin-left: 6px; }
+.paper-document { display: none; }
+.show-appendix .paper-document { display: block; overflow-x: auto; }
+.show-appendix .screen-review { display: none; }
+.paper-main, .paper-appendix {
+  display: flow-root;
+  box-sizing: border-box;
+  width: 210mm;
+  padding: 11mm 12mm 12mm;
+  color: #000;
+  background: #fff;
+  font: 9pt/1.2 Arial, sans-serif;
+}
+.paper-appendix { padding-top: 12mm; }
+.paper-main h1 { text-align: center; font-size: 12pt; margin: 0 0 3mm; }
+.paper-main h2, .paper-appendix h2 { text-align: center; font-size: 10pt; margin: 2mm 0 1mm; break-after: avoid; }
+.paper-main p, .paper-appendix p { margin: 1mm 0; }
+.paper-parties { display: flex; align-items: end; justify-content: center; gap: 2mm; margin: 0 auto 27mm; }
+.paper-parties table { width: auto; }
+.paper-ttn .paper-parties { margin-bottom: 10mm; }
+.paper-date { text-align: center; }
+.paper-fields { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: .8mm 2mm; margin: 2mm 0; }
+.paper-fields dt, .paper-fields dd { margin: 0; }
+.paper-fields dd { border-bottom: 1px solid #777; overflow-wrap: anywhere; min-height: 1em; }
+.paper-fields .blank-value { min-height: 3mm; }
+.paper-ttn .paper-paired { grid-template-columns: repeat(2, max-content minmax(0,1fr)); }
+.paper-main th, .paper-main td, .paper-appendix th, .paper-appendix td {
+  border: 1px solid #444; color: #000; background: #fff; padding: .6mm;
+  font-size: 8.5pt; line-height: 1.16; overflow-wrap: anywhere; white-space: normal;
+}
+.paper-main th, .paper-appendix th, .paper-column-numbers td { text-align: center; font-weight: normal; }
+.paper-goods, .paper-operations table { table-layout: fixed; }
+.paper-goods tbody td:nth-child(n+3):nth-child(-n+10) { text-align: right; }
+.paper-goods tbody td:last-child { text-align: left; }
+.paper-total td { font-weight: bold; }
+.paper-ttn { font-size: 8pt; }
+.paper-ttn .paper-goods :is(th,td) { font-size: 7.5pt; padding: .5mm; }
+.paper-goods thead tr:first-child th:last-child { font-size: 7pt; }
+.paper-operations :is(th,td) { font-size: 6.6pt; padding: .34mm; text-align: center; }
+.paper-operations table { margin-bottom: 1mm; }
+.paper-operations td { height: 2.5mm; }
+.paper-appendix-heading { display: flex; align-items: baseline; gap: 2mm; justify-content: space-between; }
+.paper-appendix-heading h2 { text-align: left; overflow-wrap: anywhere; }
+.paper-page-number { flex: none; }
+.paper-signatures { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6mm; margin: 3mm 0; }
+.paper-signatures .paper-fields { display: block; }
+.paper-signatures dd { min-height: 8mm; }
+.paper-signatures, .paper-final, .paper-operations { break-inside: avoid; }
+.paper-ruler { position: absolute; height: 297mm; width: 210mm; top: 0; left: 0; visibility: hidden; pointer-events: none; }
+.paper-ruler .paper-appendix { width: 210mm; padding: 11mm 12mm 12mm; }
+.paper-appendix-mode .paper-inline-rows, .paper-appendix-notice { display: none; }
+.paper-appendix-mode .paper-appendix-notice { display: table-row-group; }
+.paper-appendix-reference { display: none; }
+.paper-appendix-mode .paper-appendix-reference { display: grid; }
+.paper-appendix-mode .paper-inline-reference { display: none; }
+@media print {
+  body { margin: 0; padding: 0; max-width: none; }
+  .screen-review, .printed-screen-heading, .print-tools { display: none !important; }
+  .paper-document { display: block !important; overflow: visible !important; }
+  .paper-main, .paper-appendix { width: 100%; padding: 0; }
+  .paper-appendix { break-before: page; }
+  .paper-main .paper-goods thead { display: table-header-group; }
+}

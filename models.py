@@ -14,13 +14,16 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
     String,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.db.base import Base
+from modules.hr.models import Employee as _HrEmployee  # noqa: F401 — WMS access references HR employees.
 
 
 class StockMovement(Base):
@@ -41,6 +44,9 @@ class StockMovement(Base):
 
     organization_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     id: Mapped[int] = mapped_column(primary_key=True)
+    receipt_line_id: Mapped[int | None] = mapped_column(
+        ForeignKey("wms.receipt_line.id"), nullable=True, unique=True,
+    )
     sku_code: Mapped[str] = mapped_column(String(64))
     warehouse: Mapped[str] = mapped_column(String(128), default="Главный", server_default="Главный")
     kind: Mapped[str] = mapped_column(String(8), default="in", server_default="in")  # in|out
@@ -68,10 +74,43 @@ class WarehouseDirectory(Base):
     name: Mapped[str] = mapped_column(String(128))
     title: Mapped[str] = mapped_column(String(255))
     wms_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    origin_tracking_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     prohibit_negative_stock: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     created_by: Mapped[str] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WarehouseEmployeeAccess(Base):
+    """Explicit per-employee warehouse capabilities; no organization is duplicated here."""
+
+    __tablename__ = "warehouse_employee_access"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["warehouse_id"],
+            ["wms.warehouse_directory.id"],
+            name="fk_wms_warehouse_employee_access_wh",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["employee_id"],
+            ["hr.employee.id"],
+            name="fk_wms_warehouse_employee_access_emp",
+            ondelete="RESTRICT",
+        ),
+        PrimaryKeyConstraint(
+            "warehouse_id", "employee_id", name="pk_wms_warehouse_employee_access"
+        ),
+        {"schema": "wms"},
+    )
+
+    warehouse_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    employee_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    can_read: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    can_select: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    can_reserve: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    can_ship: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    can_receive: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
 
 
 class WarehouseOp(Base):
@@ -238,11 +277,12 @@ class ReceiptLine(Base):
 
 
 class Task(Base):
-    """Складская задача кладовщику: размещение (put-away) или подбор (pick).
+    """Складская задача: размещение, подбор или приёмка возврата.
 
     put-away авто-создаётся после accept приёмки (из приёмной зоны в постоянную ячейку);
     pick — по резерву под заказ (sales.stock.reserved). Завершение пишет движение:
     put-away → transfer приёмная→постоянная, pick → out reason=pick.
+    return-intake завершается при сохранении приёмки по исходному акту.
     """
 
     __tablename__ = "task"
@@ -250,7 +290,7 @@ class Task(Base):
 
     organization_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     id: Mapped[int] = mapped_column(primary_key=True)
-    kind: Mapped[str] = mapped_column(String(16))  # putaway | pick
+    kind: Mapped[str] = mapped_column(String(16))  # putaway | pick | return-intake
     status: Mapped[str] = mapped_column(String(16), default="open", server_default="open")
     sku_code: Mapped[str] = mapped_column(String(64))
     qty: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"), server_default="0")

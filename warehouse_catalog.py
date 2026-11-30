@@ -6,11 +6,20 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from core.runtime.deps import get_core, get_session
-from core.services.auth import require_permission
+from core.services.auth import get_current_user, require_permission
+from modules.accounting.routes import transaction as accounting_transaction
 from modules.wms.models import ReservationVersion, Task, WarehouseDirectory
 from modules.wms.reservations import _latest_versions
+from modules.wms.warehouse_ship_access_admin import (
+    ShipAccessUpdate,
+    SpecialistAccessUpdate,
+    ship_access,
+    specialist_access,
+)
 
 router = APIRouter(tags=["Справочник складов"])
+SHIP_ACCESS_PATH = "/organizations/{org_id}/warehouses/{warehouse_id}/employees/{employee_id}/ship-access"
+SPECIALIST_ACCESS_PATH = "/organizations/{org_id}/warehouse-access-specialists/{employee_id}"
 
 
 class WarehouseCreate(BaseModel):
@@ -59,6 +68,35 @@ def output(row):
             "wms_enabled": row.wms_enabled,
             "prohibit_negative_stock": row.prohibit_negative_stock,
             "created_by": row.created_by, "created_at": row.created_at}
+
+
+@router.get(SHIP_ACCESS_PATH)
+async def warehouse_ship_access(org_id: int, warehouse_id: int, employee_id: int,
+                                session=Depends(accounting_transaction, scope="function"),
+                                user=Depends(get_current_user)):
+    return await ship_access(session, user, org_id, warehouse_id, employee_id)
+
+
+@router.put(SHIP_ACCESS_PATH)
+async def update_warehouse_ship_access(org_id: int, warehouse_id: int, employee_id: int,
+                                       data: ShipAccessUpdate,
+                                       session=Depends(accounting_transaction, scope="function"),
+                                       user=Depends(get_current_user)):
+    return await ship_access(session, user, org_id, warehouse_id, employee_id, data)
+
+
+@router.get(SPECIALIST_ACCESS_PATH)
+async def warehouse_access_specialist(org_id: int, employee_id: int,
+                                      session=Depends(accounting_transaction, scope="function"),
+                                      user=Depends(get_current_user)):
+    return await specialist_access(session, user, org_id, employee_id)
+
+
+@router.put(SPECIALIST_ACCESS_PATH)
+async def update_warehouse_access_specialist(org_id: int, employee_id: int, data: SpecialistAccessUpdate,
+                                             session=Depends(accounting_transaction, scope="function"),
+                                             user=Depends(get_current_user)):
+    return await specialist_access(session, user, org_id, employee_id, data)
 
 
 @router.get("/organizations/{org_id}/warehouse-options")
