@@ -15,12 +15,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BeforeValidator, Field, field_validator, model_validator
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
-    JSON,
     Numeric,
     String,
     UniqueConstraint,
@@ -43,14 +43,15 @@ from modules.wms.return_intake import (
     _digest,
     _load_receipt,
     _lock_names,
-    _require_schema as _require_intake_schema,
+    _quantity_text,
     _shipment_context,
     _units,
     _units_allow_zero,
-    _quantity_text,
     transaction,
 )
-
+from modules.wms.return_intake import (
+    _require_schema as _require_intake_schema,
+)
 
 _QTY_RE = re.compile(r"^[0-9]{1,12}(?:\.[0-9]{1,2})?$")
 

@@ -4,8 +4,8 @@ An internal stock act is neither a TN/TTN nor a verified external signature.
 """
 import hashlib
 import json
-from copy import deepcopy
 from collections import defaultdict
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -33,13 +33,19 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.db.base import Base
-from core.domain.installation import PlatformInstallation
 from core.db.errors import TRANSACTION_RETRY_DETAIL, is_retryable_transaction_error
+from core.domain.installation import PlatformInstallation
 from core.runtime.core import Core
 from core.runtime.deps import get_core, get_session
 from core.services.auth import get_current_user, require_permission
-from core.services.logistics import PICKUP_RECEIPT_RECORDED, ExactInvoiceIdentity, PickupReceiptIn, PickupReceiptOut
+from core.services.logistics import (
+    PICKUP_RECEIPT_RECORDED,
+    ExactInvoiceIdentity,
+    PickupReceiptIn,
+    PickupReceiptOut,
+)
 from core.services.wms import origin_allocation_payload
+from modules.accounting.models import Organization
 from modules.wms.invoice_reservations import (
     InvoiceReservation,
     _digest,
@@ -60,7 +66,6 @@ from modules.wms.origin_tracking import (
     prove_origin_scopes,
 )
 from modules.wms.warehouse_modes import frozen_modes
-from modules.accounting.models import Organization
 
 
 class PhysicalShipmentAct(Base):
@@ -921,7 +926,10 @@ async def _reserved_origin_arrival_dates(
             "AND to_regclass('wms.shipment_return_stock_admission_line') IS NOT NULL"
         )) is True
     if return_admission_schema:
-        from modules.wms.return_admission import ShipmentReturnStockAdmission, ShipmentReturnStockAdmissionLine
+        from modules.wms.return_admission import (
+            ShipmentReturnStockAdmission,
+            ShipmentReturnStockAdmissionLine,
+        )
 
         result = (await session.execute(
             select(
@@ -1446,7 +1454,10 @@ async def create(
     if execution_mode not in {"wms", "document"}:
         reject("physical_execution_mode_invalid")
     data = ShipmentInput.model_validate(data)
-    from modules.wms.warehouse_access import lock_warehouse_access_scope_for_names, validate_warehouse_access_scope
+    from modules.wms.warehouse_access import (
+        lock_warehouse_access_scope_for_names,
+        validate_warehouse_access_scope,
+    )
 
     selected_names = tuple(sorted({line.warehouse for line in data.lines}))
     if not selected_names:
@@ -1749,11 +1760,11 @@ async def _reconcile_shipment_command(org, document, data, session, core, user,
         existing = await lookup(session, org, document, data.source_key)
         if existing is not None:
             if execution_mode == "wms":
+                from modules.wms.origin_tracking import lock_warehouse_names
                 from modules.wms.warehouse_access import (
                     lock_warehouse_access_scope_for_names,
                     resolve_warehouse_access_scope,
                 )
-                from modules.wms.origin_tracking import lock_warehouse_names
 
                 scope = await resolve_warehouse_access_scope(
                     session, user, org, core=core, required_permission="wms.read",
@@ -1800,11 +1811,11 @@ async def _reconcile_shipment_command(org, document, data, session, core, user,
         if await loss_pending(session, facts["deal_id"]):
             reject("physical_fulfillment_not_allowed")
 
+        from modules.wms.origin_tracking import lock_warehouse_names
         from modules.wms.warehouse_access import (
             lock_warehouse_access_scope_for_names,
             resolve_warehouse_access_scope,
         )
-        from modules.wms.origin_tracking import lock_warehouse_names
 
         if execution_mode == "wms":
             scope = await resolve_warehouse_access_scope(
@@ -2585,7 +2596,10 @@ async def source_snapshot_route(org: int, key: UUID, response: Response, session
 
 
 async def _authorized_pickup_act(session, core, user, org, document, key, *, read_only):
-    from modules.wms.warehouse_access import lock_warehouse_access_scope_for_names, resolve_warehouse_access_scope
+    from modules.wms.warehouse_access import (
+        lock_warehouse_access_scope_for_names,
+        resolve_warehouse_access_scope,
+    )
 
     actor = await core.services.accounting.source_member(session, org, user)
     act = await lookup(session, org, document, key)

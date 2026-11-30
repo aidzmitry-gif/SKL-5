@@ -77,7 +77,10 @@ async def _shipment_return_link(session, organization_id, receipt, line, movemen
     from sqlalchemy import select
 
     from modules.accounting.shipment_return_posting import ShipmentReturnAccountingLine
-    from modules.wms.return_admission import ShipmentReturnStockAdmission, ShipmentReturnStockAdmissionLine
+    from modules.wms.return_admission import (
+        ShipmentReturnStockAdmission,
+        ShipmentReturnStockAdmissionLine,
+    )
 
     linked = (await session.execute(select(
         ShipmentReturnStockAdmissionLine, ShipmentReturnStockAdmission, ShipmentReturnAccountingLine,
@@ -1013,12 +1016,17 @@ class WmsReservationService:
         does not assert that a TN/TTN exists or replace the statutory document
         source that will be connected separately.
         """
-        from sqlalchemy import select
-
         from collections import defaultdict
 
+        from sqlalchemy import select
+
         from modules.wms.invoice_reservations import InvoiceReservation, _reservation_identity
-        from modules.wms.invoice_shipments import PhysicalShipmentAct, act_result, proved_chain, reject
+        from modules.wms.invoice_shipments import (
+            PhysicalShipmentAct,
+            act_result,
+            proved_chain,
+            reject,
+        )
         from modules.wms.models import ReservationVersion
 
         ids = sorted({int(document_id) for document_id in document_ids if int(document_id) > 0})

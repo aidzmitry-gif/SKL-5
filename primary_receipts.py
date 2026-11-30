@@ -176,7 +176,10 @@ async def create_from_primary(session, core, user, organization_id, source_recei
     # The shared organization lock serializes commands with primary edits and peers.
     actor = await accounting.source_member(session, organization_id, user)
     from modules.wms.origin_tracking import lock_warehouse_names
-    from modules.wms.warehouse_access import lock_warehouse_access_scope_for_names, resolve_warehouse_access_scope
+    from modules.wms.warehouse_access import (
+        lock_warehouse_access_scope_for_names,
+        resolve_warehouse_access_scope,
+    )
 
     scope = await resolve_warehouse_access_scope(session, user, organization_id, core=core,
                                                   required_permission="wms.count")

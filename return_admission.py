@@ -11,13 +11,13 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import Field
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
-    JSON,
     Numeric,
     String,
     UniqueConstraint,
@@ -32,6 +32,7 @@ from core.db.base import Base
 from core.runtime.deps import get_core
 from core.services.auth import require_permission
 from modules.accounting.schemas import Input
+from modules.wms.models import Receipt, ReceiptLine, StockMovement
 from modules.wms.return_intake import (
     ShipmentReturnIntake,
     _access_scope,
@@ -46,7 +47,6 @@ from modules.wms.return_quality import (
     _load_intake_context,
     _quality_record,
 )
-from modules.wms.models import Receipt, ReceiptLine, StockMovement
 
 _MINSK = ZoneInfo("Europe/Minsk")
 
@@ -209,6 +209,8 @@ def _same_quantity(value, expected: Decimal) -> bool:
 async def _record(session, row: ShipmentReturnStockAdmission) -> dict:
     from modules.accounting.shipment_return_posting import (
         ShipmentReturnAccountingReceipt,
+    )
+    from modules.accounting.shipment_return_posting import (
         _saved_record as _accounting_record,
     )
 
@@ -309,6 +311,8 @@ async def _verified_sources(session, org_id: int, source_key: str, intake_key: s
                             intake, intake_record, intake_lines, units):
     from modules.accounting.shipment_return_posting import (
         ShipmentReturnAccountingReceipt,
+    )
+    from modules.accounting.shipment_return_posting import (
         _saved_record as _accounting_record,
     )
 

@@ -9,7 +9,18 @@ from uuid import UUID
 
 from fastapi import Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import JSON, DateTime, ForeignKey, String, UniqueConstraint, event, func, literal_column, select, text
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+    event,
+    func,
+    literal_column,
+    select,
+    text,
+)
 from sqlalchemy.orm import Mapped, aliased, mapped_column
 
 from config.settings import get_settings
@@ -20,14 +31,32 @@ from core.services.auth import get_current_user
 from core.services.gs1 import is_gln
 from modules.wms.invoice_reservations import _digest
 from modules.wms.invoice_shipments import (
-    CargoConfirmation, PaperWaybillCancellation, PaperWaybillRegistration, PhysicalShipmentAct, ShipmentIdentity,
-    _cargo_confirmation_result, _cargo_value, _document_shipment_book_role, _document_shipment_member,
-    _latest_cargo_confirmation, _lock_read_only_sales_source, _lock_shipment_installation, _read_only_source_claim,
-    immutable, locked_cargo_reservation_digests, lookup, reject,
+    CargoConfirmation,
+    PaperWaybillCancellation,
+    PaperWaybillRegistration,
+    PhysicalShipmentAct,
+    ShipmentIdentity,
+    _cargo_confirmation_result,
+    _cargo_value,
+    _document_shipment_book_role,
+    _document_shipment_member,
+    _latest_cargo_confirmation,
+    _lock_read_only_sales_source,
+    _lock_shipment_installation,
+    _read_only_source_claim,
+    immutable,
+    locked_cargo_reservation_digests,
+    lookup,
+    reject,
 )
 from modules.wms.waybill_document_basis import (
-    blrwbl_header_fields, blrwbl_party_fields, blrwbl_product_fields, blrwbl_route_fields, blrwbl_total_fields,
-    electronic_batch_basis, electronic_document_basis,
+    blrwbl_header_fields,
+    blrwbl_party_fields,
+    blrwbl_product_fields,
+    blrwbl_route_fields,
+    blrwbl_total_fields,
+    electronic_batch_basis,
+    electronic_document_basis,
 )
 
 

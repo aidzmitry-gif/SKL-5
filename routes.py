@@ -109,7 +109,10 @@ async def _lock_physical_shipment_access(session, core, user, organization_id: i
 async def _lock_receipt_access(session, core, user, receipt_id: int) -> Receipt:
     """Lock the current identity and warehouse grant before locking the receipt."""
     from modules.wms.origin_tracking import lock_warehouse_names
-    from modules.wms.warehouse_access import lock_warehouse_access_scope_for_names, resolve_warehouse_access_scope
+    from modules.wms.warehouse_access import (
+        lock_warehouse_access_scope_for_names,
+        resolve_warehouse_access_scope,
+    )
 
     with session.no_autoflush:
         facts = (await session.execute(

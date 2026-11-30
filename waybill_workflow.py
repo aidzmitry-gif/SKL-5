@@ -24,7 +24,6 @@ from modules.wms.electronic_waybills import (
     require_electronic_release_basis,
 )
 from modules.wms.invoice_reservations import InvoiceReservation
-from modules.wms.models import WarehouseDirectory
 from modules.wms.invoice_shipments import (
     CargoConfirmation,
     CargoConfirmationInput,
@@ -58,6 +57,7 @@ from modules.wms.invoice_shipments import (
     reject,
     source_facts,
 )
+from modules.wms.models import WarehouseDirectory
 from modules.wms.paper_waybill_access import paper_book_scope, paper_waybill_member
 from modules.wms.paper_waybill_blanks import (
     BlankIdentity,
