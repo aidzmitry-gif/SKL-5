@@ -4,6 +4,7 @@ Caller authorizes and holds org -> deal -> document locks until its commit.
 Legacy coverage belongs to the encompassing Sales review, not this collector.
 """
 from copy import deepcopy
+from decimal import Decimal
 
 from fastapi import HTTPException
 from sqlalchemy import or_, select
@@ -15,24 +16,61 @@ from modules.wms.invoice_reservations import (
     _locked_reservation,
     _remaining,
     release_preview,
+    reservation_snapshot_digest,
 )
 from modules.wms.invoice_shipments import PhysicalShipmentAct, act_result, physical_basis
 from modules.wms.models import ReservationVersion, StockMovement, Task
 from modules.wms.reservation_events import ReservationEventState, ReservationPick
 
 
+async def expected_conversion_receipt_parts(session, organization_id, payload):
+    """Resolve the purchase origin of each reserved lot against the frozen WMS snapshot."""
+    from modules.wms.models import Receipt, ReceiptLine
+    from modules.wms.origin_tracking import validate_slice_source
+    from modules.wms.primary_receipts import PrimaryReceiptBinding
+
+    reservation = await session.get(InvoiceReservation, payload["document_id"], populate_existing=True)
+    if (reservation is None or reservation.organization_id != organization_id
+            or reservation.digest != payload.get("reservation_digest")
+            or reservation_snapshot_digest(reservation.snapshot) != reservation.digest
+            or reservation.snapshot.get("version") != payload.get("document_version")
+            or reservation.snapshot.get("content_sha256") != payload.get("content_sha256")
+            or reservation.snapshot.get("allocations") != payload["items"]):
+        raise ValueError("Expected conversion does not match the exact WMS reservation")
+
+    result = []
+    for allocation in payload["items"]:
+        for origin in allocation.get("origin_slices", []):
+            await validate_slice_source(session, organization_id=organization_id,
+                warehouse_id=allocation["warehouse_id"], warehouse=allocation["warehouse"],
+                sku_code=allocation["sku_code"], row=origin)
+            line = await session.get(ReceiptLine, origin["receipt_line_id"])
+            receipt = await session.get(Receipt, line.receipt_id)
+            if receipt.source != "procurement":
+                continue
+            binding = await session.get(PrimaryReceiptBinding, receipt.id)
+            links = [item for item in binding.line_bindings if item["receipt_line_id"] == line.id]
+            if len(links) != 1:
+                raise ValueError("Expected conversion requires one exact purchase receipt line")
+            position = links[0]["position"]
+            result.append((binding.source_receipt_id, binding.source_version, position,
+                           allocation["sku_code"], Decimal(origin["qty"])))
+    return result
+
+
 def unreserved_snapshot(connection, organization_id, source):
     """Observe addressed local absence; never certify external completeness.
 
-    Sales supplies an exact verified initial on-order original. Caller retains
+    Sales supplies an exact verified unreserved original. Caller retains
     org/deal/document locks. Any trace, even foreign or orphaned, requires review.
     """
     document_id = source.get("document_id")
     anchor = source.get("issuance_receipt")
     if (type(document_id) is not int or document_id <= 0
             or source.get("organization_id") != organization_id
-            or source.get("reserve_mode") != "on_order" or source.get("reserve_status") != "unreserved"
-            or source.get("operation") != "cancellation" or source.get("fulfillment_allowed") is not False
+            or source.get("reserve_mode") not in ("on_order", "service") or source.get("reserve_status") != "unreserved"
+            or source.get("operation") not in ("cancellation", "shipment_progress")
+            or source.get("fulfillment_allowed") is not False
             or source.get("allocations") != [] or "reservation_digest" not in source
             or source["reservation_digest"] is not None
             or not isinstance(anchor, dict) or anchor.get("document_id") != document_id):
@@ -49,6 +87,10 @@ def unreserved_snapshot(connection, organization_id, source):
         ("movements", StockMovement.id, or_(StockMovement.doc_ref == reference,
                                           StockMovement.doc_ref.startswith(f"invoice:{document_id}:"))),
     )
+    if source["operation"] == "shipment_progress":
+        from modules.wms.invoice_remainder import RemainderRelease
+
+        checks += (("remainder_releases", RemainderRelease.id, RemainderRelease.document_id == document_id),)
     for name, key, predicate in checks:
         if connection.execute(select(key).where(predicate).limit(1)).scalar() is not None:
             raise HTTPException(409, {"code": "unreserved_invoice_has_wms_history", "scope": name})
