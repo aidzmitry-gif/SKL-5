@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from html import escape
 from typing import Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import HTMLResponse
@@ -804,10 +805,10 @@ async def _preview_snapshot(
     native_parent = isinstance(reservation.snapshot, dict) and "origin_policy" in reservation.snapshot
     saved_policy = (frozen_origin_policy(reservation.snapshot["origin_policy"], source_names)
                     if native_parent else None)
-    origin_arrivals = (await _reserved_origin_arrival_dates(
+    origin_arrivals, _ = (await _reserved_origin_arrival_dates(
         session, org, allocations, before, saved_policy,
         remaining_by_source={row.source: row.qty for row in latest},
-    ) if origin_scope is not None else {})
+    ) if origin_scope is not None else ({}, {}))
     physical = await physical_basis(session, org, reservation, allocations)
     availability = await invoice_availability(session, org, sorted({row["sku_code"] for row in allocations}))
     balances = {(row["sku_code"], row["warehouse"]): row for row in availability["rows"]}
@@ -871,11 +872,11 @@ async def _preview_snapshot(
 async def _reserved_origin_arrival_dates(
     session, org, allocations, before, saved_policy, *, remaining_by_source=None,
 ):
-    """Read actual arrival dates only for source slices that remain reserved."""
+    """Read arrival dates and return admissions for source slices still reserved."""
     if saved_policy is None:
         if before.get("origin_remaining"):
             reject("reservation_origin_policy_corrupt")
-        return {}
+        return {}, {}
 
     by_movement = {}
     for allocation in allocations:
@@ -911,7 +912,7 @@ async def _reserved_origin_arrival_dates(
             )
 
     if not by_movement:
-        return {}
+        return {}, {}
 
     from sqlalchemy import text
 
@@ -978,6 +979,7 @@ async def _reserved_origin_arrival_dates(
         reject("receipt_origin_arrival_source_missing")
 
     arrivals = {}
+    return_dates = {}
     for movement_id, row in by_movement.items():
         warehouse_id, warehouse, sku_code, line_id = row
         source_data = commands[line_id]
@@ -990,6 +992,7 @@ async def _reserved_origin_arrival_dates(
                     or source_data["admission_warehouse"] != warehouse):
                 reject("return_origin_arrival_source_invalid")
             arrivals[movement_id] = admitted_on.isoformat()
+            return_dates[movement_id] = admitted_on
             continue
         if source_data["receipt_source"] != "procurement":
             reject("receipt_origin_arrival_source_invalid")
@@ -1019,7 +1022,7 @@ async def _reserved_origin_arrival_dates(
         # The date is optional only for historical accepted receipts. A partial
         # shipment spanning several origins will fail closed if its order is unknown.
         arrivals[movement_id] = command.arrival_date.isoformat() if command.arrival_date else None
-    return arrivals
+    return arrivals, return_dates
 
 
 def _fifo_origin_slices(slices, quantity, arrival_dates):
@@ -1356,7 +1359,7 @@ async def _locked_shipment_cargo(
     if (not source.get("fulfillment_allowed") or source["version"] != data.expected_version
             or source["content_sha256"] != data.expected_content_sha256):
         reject("physical_fulfillment_not_allowed")
-    if data.operation_date > date.today():
+    if data.operation_date > datetime.now(ZoneInfo("Europe/Minsk")).date():
         reject("physical_actor_or_date_invalid")
     current_policy = await current_origin_policy(session, org, warehouse_names)
     if native_parent:
@@ -1389,7 +1392,7 @@ async def _locked_shipment_cargo(
     origin_remaining_by_source = {
         row["source"]: row["slices"] for row in before.get("origin_remaining", [])
     }
-    origin_arrivals = await _reserved_origin_arrival_dates(
+    origin_arrivals, return_dates = await _reserved_origin_arrival_dates(
         session, org, allocations, before, saved_policy,
         remaining_by_source={row.source: row.qty for row in latest},
     )
@@ -1417,6 +1420,9 @@ async def _locked_shipment_cargo(
                 reject("physical_line_origin_fifo_mismatch")
             remaining_origins = origin_left.get(allocation["source"], {})
             for origin in origin_slices:
+                admitted_on = return_dates.get(origin["source_movement_id"])
+                if admitted_on is not None and data.operation_date < admitted_on:
+                    reject("physical_return_origin_before_admission")
                 current = remaining_origins.get(origin["source_movement_id"])
                 if (current is None or current["receipt_line_id"] != origin["receipt_line_id"]
                         or Decimal(origin["qty"]) > current["qty"]):
